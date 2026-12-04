@@ -9,8 +9,60 @@ CREATE TABLE автомобили (id_автомобиля INT UNSIGNED AUTO_INC
 
 CREATE TABLE маршруты (id_маршрута INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, город_отправитель VARCHAR(100) NOT NULL, город_получатель VARCHAR(100) NOT NULL, расстояние_км  DECIMAL(8,2) NOT NULL, тариф  DECIMAL(10,2) NOT NULL, оценочное_кол_часов  DECIMAL(6,2), CONSTRAINT проверка_расстояния CHECK (расстояние_км > 0), CONSTRAINT проверка_тарифа  CHECK (тариф >= 0)) ENGINE=InnoDB;
 
-CREATE TABLE заявки (id_заявки  INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,  id_клиента        INT UNSIGNED NOT NULL, описание_груза  VARCHAR(400) NOT NULL, вес_кг  DECIMAL(9,2) NOT NULL, адрес_отправителя VARCHAR(300) NOT NULL, адрес_доставки VARCHAR(300) NOT NULL, дата_доставки DATE NOT NULL, статус ENUM('новое','назначено','в_пути','доставлено','отменено')  NOT NULL DEFAULT 'новое',  дата_создания DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT запрос_от_клиента FOREIGN KEY (id_клиента) REFERENCES клиенты (id_клиента) ON DELETE RESTRICT ON UPDATE CASCADE, CONSTRAINT проверка_веса CHECK (вес_кг > 0), INDEX статус_по_заявке (статус),  INDEX индекс_по_дате  (дата_доставки)) ENGINE=InnoDB;
+CREATE TABLE заявки (id_заявки  INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,  id_клиента INT UNSIGNED NOT NULL, описание_груза  VARCHAR(400) NOT NULL, вес_кг  DECIMAL(9,2) NOT NULL, адрес_отправителя VARCHAR(300) NOT NULL, адрес_доставки VARCHAR(300) NOT NULL, дата_доставки DATE NOT NULL, статус ENUM('новое','назначено','в_пути','доставлено','отменено')  NOT NULL DEFAULT 'новое',  дата_создания DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT запрос_от_клиента FOREIGN KEY (id_клиента) REFERENCES клиенты (id_клиента) ON DELETE RESTRICT ON UPDATE CASCADE, CONSTRAINT проверка_веса CHECK (вес_кг > 0), INDEX статус_по_заявке (статус),  INDEX индекс_по_дате  (дата_доставки)) ENGINE=InnoDB;
 
-CREATE TABLE перевозки (id_перевозки  INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, id_заявки INT UNSIGNED NOT NULL UNIQUE,  id_водителя INT UNSIGNED NOT NULL, id_автомобиля INT UNSIGNED NOT NULL, id_маршрута INT UNSIGNED NOT NULL, дата_старта DATETIME NOT NULL, дата_финиша DATETIME, цена DECIMAL(12,2) NOT NULL, статус            ENUM('назначена','в_пути','доставлена','отменена') NOT NULL DEFAULT 'назначена', CONSTRAINT перевозка_по_заявке FOREIGN KEY (id_заявки) REFERENCES заявки (id_заявки) ON DELETE RESTRICT ON UPDATE CASCADE, CONSTRAINT водитель_перевозки FOREIGN KEY (id_водителя) REFERENCES водители (id_водителя) ON DELETE RESTRICT ON UPDATE CASCADE, CONSTRAINT автомобиль_перевозки FOREIGN KEY (id_автомобиля) REFERENCES автомобили (id_автомобиля) ON DELETE RESTRICT ON UPDATE CASCADE, CONSTRAINT маршрут_перевозки FOREIGN KEY (id_маршрута) REFERENCES маршруты (id_маршрута) ON DELETE RESTRICT ON UPDATE CASCADE, CONSTRAINT проверка_цены CHECK (цена >= 0),  INDEX индекс_по_статусу (статус), INDEX индекс_по_водителю (id_водителя)) ENGINE=InnoDB;
+CREATE TABLE перевозки (id_перевозки  INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, id_заявки INT UNSIGNED NOT NULL UNIQUE,  id_водителя INT UNSIGNED NOT NULL, id_автомобиля INT UNSIGNED NOT NULL, id_маршрута INT UNSIGNED NOT NULL, дата_старта DATETIME NOT NULL, дата_финиша DATETIME, цена DECIMAL(12,2) NOT NULL, статус ENUM('назначена','в_пути','доставлена','отменена') NOT NULL DEFAULT 'назначена', CONSTRAINT перевозка_по_заявке FOREIGN KEY (id_заявки) REFERENCES заявки (id_заявки) ON DELETE RESTRICT ON UPDATE CASCADE, CONSTRAINT водитель_перевозки FOREIGN KEY (id_водителя) REFERENCES водители (id_водителя) ON DELETE RESTRICT ON UPDATE CASCADE, CONSTRAINT автомобиль_перевозки FOREIGN KEY (id_автомобиля) REFERENCES автомобили (id_автомобиля) ON DELETE RESTRICT ON UPDATE CASCADE, CONSTRAINT маршрут_перевозки FOREIGN KEY (id_маршрута) REFERENCES маршруты (id_маршрута) ON DELETE RESTRICT ON UPDATE CASCADE, CONSTRAINT проверка_цены CHECK (цена >= 0),  INDEX индекс_по_статусу (статус), INDEX индекс_по_водителю (id_водителя)) ENGINE=InnoDB;
 
 CREATE TABLE автомобиль_водителя (id_водителя   INT UNSIGNED NOT NULL,  id_автомобиля INT UNSIGNED NOT NULL,  назначен DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (id_водителя, id_автомобиля), CONSTRAINT закрепление_водителя FOREIGN KEY (id_водителя) REFERENCES водители (id_водителя) ON DELETE CASCADE,  CONSTRAINT закрепление_автомобиля FOREIGN KEY (id_автомобиля) REFERENCES автомобили (id_автомобиля) ON DELETE CASCADE) ENGINE=InnoDB;
+
+INSERT INTO клиенты (имя, инн, телефон, почта, адрес) VALUES ('ООО «Ромашка»', '7701234567', '+7-495-111-22-33', 'romashka@mail.ru', 'Москва, ул. Ленина, 1'), ('ИП Иванов И.И.', '7702345678', '+7-495-222-33-44', 'ivanov@mail.ru', 'Москва, ул. Мира, 15'), ('АО «Вектор»', '7703456789', '+7-812-333-44-55', 'vektor@mail.ru', 'Санкт-Петербург, Невский пр., 10'), ('ООО «СтройМаркет»', '7704567890', '+7-903-444-55-66', 'stroymarket@mail.ru','Казань, ул. Баумана, 5'), ('ООО «ЛогистикПлюс»', '7705678901', '+7-383-555-66-77', 'logplus@mail.ru', 'Новосибирск, ул. Кирова, 20');
+
+INSERT INTO водители (имя, номер_лицензии, телефон, дата_трудоустройства, активен) VALUES ('Петров Пётр Петрович', 'AB123456', '+7-916-100-10-10', '2020-03-15', TRUE), ('Сидоров Иван Сергеевич', 'CD234567', '+7-916-200-20-20', '2019-07-01', TRUE), ('Кузнецов Олег Иванович', 'EF345678', '+7-916-300-30-30', '2021-01-20', TRUE), ('Смирнов Алексей Петрович','GH456789','+7-916-400-40-40', '2022-05-10', TRUE), ('Волков Дмитрий Олегович','IJ567890', '+7-916-500-50-50', '2023-09-01', FALSE);
+
+INSERT INTO автомобили (номерной_знак, модель, грузоподъемность_кг, тип_автомобиля, доступен) VALUES ('А123ВС77', 'ГАЗ Газель', 1500.00, 'фургон', TRUE), ('В456ЕК77', 'КамАЗ-65117', 14000.00,'грузовик',  TRUE), ('С789МН50', 'Volvo FH', 20000.00,'грузовик', TRUE), ('Е012ОР99', 'Ford Transit', 1200.00, 'фургон', TRUE), ('К345УХ23', 'Scania R450', 22000.00,'грузовик', FALSE);
+
+INSERT INTO маршруты (город_отправитель, город_получатель, расстояние_км, тариф, оценочное_кол_часов) VALUES ('Москва', 'Санкт-Петербург', 710.00, 35.00, 10.0), ('Москва', 'Казань', 820.00, 32.00, 12.0), ('Москва', 'Новосибирск', 3350.00, 28.00, 48.0), ('Санкт-Петербург', 'Москва', 710.00, 35.00, 10.0), ('Казань', 'Москва', 820.00, 32.00, 12.0);
+
+INSERT INTO заявки (id_клиента, описание_груза, вес_кг, адрес_отправителя, адрес_доставки, дата_доставки, статус) VALUES (1, 'Бытовая техника', 800.00,  'Москва, склад 1', 'Санкт-Петербург, склад А', '2026-12-10', 'доставлено'), (2, 'Мебель офисная', 1200.00, 'Москва, ул. Мира, 15', 'Казань, ул. Баумана, 5', '2026-12-12', 'доставлено'), (3, 'Стройматериалы', 8500.00, 'Москва, склад 3', 'Новосибирск, склад Б', '2026-12-15', 'в_пути'), (4, 'Товары народного потребления', 600.00,'Казань, склад 7', 'Москва, склад 2', '2026-12-08', 'назначено'), (5, 'Электроника', 350.00,  'Москва, склад 4', 'Санкт-Петербург, склад В', '2026-12-11', 'новое'), (1, 'Одежда', 420.00, 'Москва, склад 1', 'Казань, склад 5', '2026-12-20', 'отменено');
+
+INSERT INTO перевозки (id_заявки, id_водителя, id_автомобиля, id_маршрута, дата_старта, дата_финиша, цена, статус) VALUES (1, 1, 1, 1, '2026-12-05 08:00:00', '2026-12-06 14:00:00', 24850.00, 'доставлена'), (2, 2, 2, 2, '2026-12-07 07:00:00', '2026-12-08 19:00:00', 26240.00, 'доставлена'), (3, 3, 3, 3, '2026-12-10 06:00:00', NULL, 93800.00, 'в_пути'), (4, 4, 4, 5, '2026-12-08 09:00:00', NULL, 26240.00, 'в_пути'), (5, 2, 1, 1, '2026-12-11 08:00:00', NULL, 24850.00, 'назначена');
+
+INSERT INTO автомобиль_водителя (id_водителя, id_автомобиля) VALUES (1, 1), (1, 2), (2, 2), (2, 3), (3, 3), (4, 4), (5, 5);
+
+CREATE OR REPLACE VIEW представление_выполненные_рейсы AS
+SELECT
+    п.id_перевозки,
+    з.id_заявки,
+    к.имя                 AS клиент,
+    в.имя                 AS водитель,
+    а.номерной_знак       AS автомобиль,
+    м.город_отправитель   AS откуда,
+    м.город_получатель    AS куда,
+    м.расстояние_км,
+    п.дата_старта,
+    п.дата_финиша,
+    TIMESTAMPDIFF(HOUR, п.дата_старта, п.дата_финиша) AS часов_в_пути,
+    п.цена,
+    п.статус
+FROM перевозки п
+JOIN заявки     з ON з.id_заявки     = п.id_заявки
+JOIN клиенты    к ON к.id_клиента    = з.id_клиента
+JOIN водители   в ON в.id_водителя   = п.id_водителя
+JOIN автомобили а ON а.id_автомобиля = п.id_автомобиля
+JOIN маршруты   м ON м.id_маршрута   = п.id_маршрута
+WHERE п.статус = 'доставлена';
+
+VIEW 2. «Нагрузка водителей» (прямо из варианта 21 задания)
+sql
+
+CREATE OR REPLACE VIEW представление_нагрузка_водителей AS
+SELECT
+    в.id_водителя,
+    в.имя                                AS водитель,
+    COUNT(п.id_перевозки)                AS всего_перевозок,
+    SUM(п.статус = 'в_пути')             AS в_пути,
+    SUM(п.статус = 'доставлена')         AS завершено,
+    COALESCE(SUM(п.цена), 0)             AS суммарная_выручка
+FROM водители в
+LEFT JOIN перевозки п ON п.id_водителя = в.id_водителя
+GROUP BY в.id_водителя, в.имя;
