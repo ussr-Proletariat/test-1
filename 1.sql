@@ -30,39 +30,134 @@ INSERT INTO перевозки (id_заявки, id_водителя, id_авт�
 INSERT INTO автомобиль_водителя (id_водителя, id_автомобиля) VALUES (1, 1), (1, 2), (2, 2), (2, 3), (3, 3), (4, 4), (5, 5);
 
 CREATE OR REPLACE VIEW представление_выполненные_рейсы AS
-SELECT
-    п.id_перевозки,
-    з.id_заявки,
-    к.имя                 AS клиент,
-    в.имя                 AS водитель,
-    а.номерной_знак       AS автомобиль,
-    м.город_отправитель   AS откуда,
-    м.город_получатель    AS куда,
-    м.расстояние_км,
-    п.дата_старта,
-    п.дата_финиша,
-    TIMESTAMPDIFF(HOUR, п.дата_старта, п.дата_финиша) AS часов_в_пути,
-    п.цена,
-    п.статус
-FROM перевозки п
-JOIN заявки     з ON з.id_заявки     = п.id_заявки
-JOIN клиенты    к ON к.id_клиента    = з.id_клиента
-JOIN водители   в ON в.id_водителя   = п.id_водителя
-JOIN автомобили а ON а.id_автомобиля = п.id_автомобиля
-JOIN маршруты   м ON м.id_маршрута   = п.id_маршрута
-WHERE п.статус = 'доставлена';
-
-VIEW 2. «Нагрузка водителей» (прямо из варианта 21 задания)
-sql
+SELECT п.id_перевозки, з.id_заявки, к.имя AS клиент, в.имя AS водитель, а.номерной_знак AS автомобиль, м.город_отправитель   AS откуда, м.город_получатель AS куда, м.расстояние_км, п.дата_старта, п.дата_финиша, TIMESTAMPDIFF(HOUR, п.дата_старта, п.дата_финиша) AS часов_в_пути, п.цена, п.статус
+FROM перевозки п JOIN заявки     з ON з.id_заявки     = п.id_заявки JOIN клиенты    к ON к.id_клиента    = з.id_клиента JOIN водители   в ON в.id_водителя   = п.id_водителя JOIN автомобили а ON а.id_автомобиля = п.id_автомобиля JOIN маршруты   м ON м.id_маршрута   = п.id_маршрута WHERE п.статус = 'доставлена';
 
 CREATE OR REPLACE VIEW представление_нагрузка_водителей AS
-SELECT
-    в.id_водителя,
-    в.имя                                AS водитель,
-    COUNT(п.id_перевозки)                AS всего_перевозок,
-    SUM(п.статус = 'в_пути')             AS в_пути,
-    SUM(п.статус = 'доставлена')         AS завершено,
-    COALESCE(SUM(п.цена), 0)             AS суммарная_выручка
+SELECT в.id_водителя, в.имя AS водитель, COUNT(п.id_перевозки) AS всего_перевозок, SUM(п.статус = 'в_пути') AS в_пути, SUM(п.статус = 'доставлена') AS завершено, COALESCE(SUM(п.цена), 0) AS суммарная_выручка
 FROM водители в
 LEFT JOIN перевозки п ON п.id_водителя = в.id_водителя
 GROUP BY в.id_водителя, в.имя;
+
+
+CREATE TABLE IF NOT EXISTS журнал_аудита (id_записи BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, дата_времени DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, пользователь VARCHAR(100) NOT NULL, действие VARCHAR(50)  NOT NULL, таблица VARCHAR(100), id_записи_объекта BIGINT UNSIGNED, старые_данные TEXT, новые_данные TEXT, комментарий VARCHAR(400)) ENGINE=InnoDB;
+
+DROP PROCEDURE IF EXISTS создать_перевозку;
+DELIMITER $$
+CREATE PROCEDURE создать_перевозку(IN p_id_заявки INT UNSIGNED, IN p_id_водителя INT UNSIGNED, IN p_id_автомобиля INT UNSIGNED, IN p_id_маршрута INT UNSIGNED, IN p_дата_старта DATETIME
+)
+BEGIN DECLARE v_тариф, v_дист, v_цена DECIMAL(12,2); DECLARE v_вес, v_грузоп DECIMAL(9,2);
+SELECT тариф, расстояние_км INTO v_тариф, v_дист FROM маршруты WHERE id_маршрута = p_id_маршрута;
+
+SELECT з.вес_кг, а.грузоподъемность_кг INTO v_вес, v_грузоп
+FROM заявки з, автомобили а WHERE з.id_заявки = p_id_заявки AND а.id_автомобиля = p_id_автомобиля;
+
+IF v_вес > v_грузоп THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Вес груза превышает грузоподъёмность';
+END IF;
+
+SET v_цена = v_тариф * v_дист;
+INSERT INTO перевозки (id_заявки, id_водителя, id_автомобиля, id_маршрута, дата_старта, цена, статус)
+VALUES (p_id_заявки, p_id_водителя, p_id_автомобиля, p_id_маршрута, p_дата_старта, v_цена, 'назначена');
+
+UPDATE заявки SET статус = 'назначено' WHERE id_заявки = p_id_заявки;
+END$$
+DELIMITER ;
+
+DROP TRIGGER IF EXISTS триггер_аудит_перевозки_ins;
+DELIMITER $$
+CREATE TRIGGER триггер_аудит_перевозки_ins
+AFTER INSERT ON перевозки
+FOR EACH ROW
+BEGIN
+INSERT INTO журнал_аудита (пользователь, действие, таблица, id_записи_объекта, новые_данные, комментарий)
+VALUES (CURRENT_USER(), 'INSERT', 'перевозки', NEW.id_перевозки, CONCAT('заявка=', NEW.id_заявки, '; водитель=', NEW.id_водителя, '; авто=', NEW.id_автомобиля, '; цена=', NEW.цена), 'Назначение водителя на перевозку');
+END$$
+DELIMITER ;
+
+DROP TRIGGER IF EXISTS триггер_аудит_перевозки_upd;
+DELIMITER $$
+CREATE TRIGGER триггер_аудит_перевозки_upd
+AFTER UPDATE ON перевозки
+FOR EACH ROW
+BEGIN
+IF NEW.статус <> OLD.статус OR NEW.цена <> OLD.цена THEN
+INSERT INTO журнал_аудита (пользователь, действие, таблица, id_записи_объекта, старые_данные, новые_данные, комментарий)
+VALUES (CURRENT_USER(), 'UPDATE', 'перевозки', NEW.id_перевозки, CONCAT('статус=', OLD.статус, '; цена=', OLD.цена), CONCAT('статус=', NEW.статус, '; цена=', NEW.цена), 'Изменение статуса/цены перевозки');
+END IF;
+END$$
+DELIMITER ;
+
+DROP TRIGGER IF EXISTS триггер_запрет_смены_тарифа;
+DELIMITER $$
+CREATE TRIGGER триггер_запрет_смены_тарифа
+BEFORE UPDATE ON маршруты
+FOR EACH ROW
+BEGIN
+IF NEW.тариф <> OLD.тариф AND CURRENT_USER() LIKE 'диспетчер%' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Диспетчер не имеет права изменять тариф';
+END IF;
+END$$
+DELIMITER ;
+
+DROP  ROLE IF EXISTS админ; 
+DROP  ROLE IF EXISTS диспетчер; 
+DROP ROLE IF EXISTS пользователь;
+
+CREATE ROLE админ; 
+CREATE ROLE диспетчер;
+CREATE ROLE пользователь;
+
+GRANT SELECT ON cargo_db.клиенты TO диспетчер;
+GRANT SELECT ON cargo_db.водители TO диспетчер;
+GRANT SELECT ON cargo_db.автомобили TO диспетчер;
+GRANT SELECT ON cargo_db.маршруты TO диспетчер;
+GRANT SELECT ON cargo_db.автомобиль_водителя TO диспетчер;
+
+GRANT SELECT, INSERT, UPDATE ON cargo_db.заявки TO диспетчер;
+GRANT SELECT, INSERT, UPDATE ON cargo_db.перевозки TO диспетчер;
+
+GRANT EXECUTE ON PROCEDURE cargo_db.создать_перевозку TO диспетчер;
+
+GRANT SELECT ON cargo_db.представление_выполненные_рейсы TO диспетчер;
+GRANT SELECT ON cargo_db.представление_нагрузка_водителей TO диспетчер;
+
+GRANT SELECT ON cargo_db.клиенты TO пользователь;
+GRANT SELECT ON cargo_db.водители TO пользователь;
+GRANT SELECT ON cargo_db.автомобили TO пользователь;
+GRANT SELECT ON cargo_db.маршруты TO пользователь;
+GRANT SELECT ON cargo_db.заявки TO пользователь;
+GRANT SELECT ON cargo_db.перевозки TO пользователь;
+GRANT SELECT ON cargo_db.автомобиль_водителя TO пользователь;
+GRANT SELECT ON cargo_db.представление_выполненные_рейсы TO пользователь;
+GRANT SELECT ON cargo_db.представление_нагрузка_водителей  TO пользователь;
+GRANT SELECT ON cargo_db.журнал_аудита TO пользователь;
+
+DROP USER IF EXISTS 'админ'@'localhost';
+DROP USER IF EXISTS 'диспетчер_1'@'localhost';
+DROP USER IF EXISTS 'диспетчер_2'@'localhost';
+DROP USER IF EXISTS 'пользователь_1'@'localhost';
+DROP USER IF EXISTS 'пользователь_2'@'localhost';
+DROP USER IF EXISTS 'пользователь_3'@'localhost';
+
+CREATE USER 'админ'@'localhost'       IDENTIFIED BY 'AdminPass_2026!';
+CREATE USER 'диспетчер_1'@'localhost' IDENTIFIED BY 'DispPass_2026!';
+CREATE USER 'диспетчер_2'@'localhost' IDENTIFIED BY 'DispPass_2026!';
+CREATE USER 'пользователь_1'@'localhost'  IDENTIFIED BY 'AnalPass_2026!';
+CREATE USER 'пользователь_2'@'localhost'  IDENTIFIED BY 'AnalPass_2026!';
+CREATE USER 'пользователь_3'@'localhost'  IDENTIFIED BY 'AnalPass_2026!';
+
+GRANT админ TO 'админ'@'localhost';
+GRANT диспетчер TO 'диспетчер_1'@'localhost';
+GRANT диспетчер TO 'диспетчер_2'@'localhost';
+GRANT пользователь TO 'пользователь_1'@'localhost';
+GRANT пользователь TO 'пользователь_2'@'localhost';
+GRANT пользователь TO 'пользователь_3'@'localhost';
+ 
+SET DEFAULT ROLE ALL TO 'админ'@'localhost';
+SET DEFAULT ROLE ALL TO 'диспетчер_1'@'localhost';
+SET DEFAULT ROLE ALL TO 'диспетчер_2'@'localhost';
+SET DEFAULT ROLE ALL TO 'пользователь_1'@'localhost';
+SET DEFAULT ROLE ALL TO 'пользователь_2'@'localhost';
+SET DEFAULT ROLE ALL TO 'пользователь_3'@'localhost';
+
+FLUSH PRIVILEGES;
+
