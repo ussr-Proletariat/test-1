@@ -1,313 +1,220 @@
-Исправленный 1.sql — «всё в одном», с чистым перезапуском
+День 6 — резервное копирование и восстановление (задание 3.3)
 
-Замените содержимое вашего 1.sql на это:
-sql
+По заданию нужно:
 
--- ============================================================
--- Всё в одном: схема + данные + VIEW + процедура + триггеры + роли
--- Перезапускаемый: каждый раз сносит и создаёт cargo_db заново
--- ============================================================
+    выполнить резервное копирование (mysqldump);
 
-DROP DATABASE IF EXISTS cargo_db;
-CREATE DATABASE cargo_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    смоделировать «аварию» (DROP DATABASE);
+
+    восстановить БД из бэкапа;
+
+    проверить целостность схемы и сохранность данных.
+
+Шаг 1. Создайте папку для бэкапов
+bash
+
+cd ~/'Рабочий стол/код/test-1'
+mkdir -p backups
+
+Шаг 2. Резервное копирование
+2.1. Полный бэкап (схема + данные + процедуры + триггеры)
+bash
+
+mysqldump -u админ -p'AdminPass_2026' \
+  --routines --triggers --events \
+  --default-character-set=utf8mb4 \
+  --single-transaction \
+  cargo_db > backups/cargo_db_backup.sql
+
+Что делают ключи:
+Ключ	Зачем
+--routines	включает хранимые процедуры и функции
+--triggers	включает триггеры
+--events	включает события (у нас нет, но пусть будет)
+--default-character-set=utf8mb4	корректная кириллица
+--single-transaction	консистентный снимок без блокировок
+2.2. Проверьте, что бэкап создался
+bash
+
+ls -lh backups/cargo_db_backup.sql
+head -20 backups/cargo_db_backup.sql
+
+Ожидаемо: файл размером 10–20 КБ, в начале — -- MariaDB dump, CREATE DATABASE, USE cargo_db.
+2.3. Проверьте, что в дампе есть процедура и триггеры
+bash
+
+grep -c "CREATE.*PROCEDURE" backups/cargo_db_backup.sql   # должно быть ≥ 1
+grep -c "CREATE.*TRIGGER"   backups/cargo_db_backup.sql   # должно быть ≥ 3
+
+Ожидаемо: процедура — 1, триггеры — 3.
+
+    ⚠️ Если grep показывает 0 — значит, --routines --triggers не сработали. Проверьте, что у пользователя админ есть права SELECT на mysql.proc (у него ALL PRIVILEGES — должно быть). Если проблема — делайте дамп под root: sudo mysqldump ....
+
+Шаг 3. Зафиксируйте «до аварии»
+
+Сохраните контрольные суммы данных:
+bash
+
+sudo mysql cargo_db -e "
+SELECT 'клиенты' AS таблица, COUNT(*) AS записей FROM клиенты
+UNION ALL SELECT 'водители', COUNT(*) FROM водители
+UNION ALL SELECT 'автомобили', COUNT(*) FROM автомобили
+UNION ALL SELECT 'маршруты', COUNT(*) FROM маршруты
+UNION ALL SELECT 'заявки', COUNT(*) FROM заявки
+UNION ALL SELECT 'перевозки', COUNT(*) FROM перевозки
+UNION ALL SELECT 'автомобиль_водителя', COUNT(*) FROM автомобиль_водителя
+UNION ALL SELECT 'журнал_аудита', COUNT(*) FROM журнал_аудита;"
+
+Ожидаемо (примерно):
+text
+
+клиенты             5
+водители            5
+автомобили          5
+маршруты            5
+заявки              7   ← если вы добавили заявку от диспетчера
+перевозки           5
+автомобиль_водителя 7
+журнал_аудита       N
+
+Сохраните этот вывод (скопируйте в блокнот или сделайте скриншот) — это «эталон» для сравнения после восстановления.
+Шаг 4. Смоделируйте «аварию»
+bash
+
+sudo mysql -e "DROP DATABASE cargo_db;"
+
+Проверьте, что база исчезла:
+bash
+
+sudo mysql -e "SHOW DATABASES LIKE 'cargo_db';"
+
+Ожидаемо: Empty set — базы нет.
+
+Попробуйте зайти:
+bash
+
+sudo mysql cargo_db -e "SHOW TABLES;"
+
+Ожидаемо: ERROR 1049 (42000): Unknown database 'cargo_db'.
+
+Скриншот — в отчёт (доказывает, что база действительно удалена).
+Шаг 5. Восстановление из бэкапа
+5.1. Создайте пустую базу (если в дампе нет CREATE DATABASE)
+
+В нашем mysqldump без --databases в дампе нет CREATE DATABASE — только USE cargo_db. Значит, базу надо создать вручную:
+bash
+
+sudo mysql -e "CREATE DATABASE cargo_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+
+    Если делали mysqldump --databases cargo_db ... — CREATE DATABASE в дампе уже есть, и этот шаг не нужен. Но у нас команда без --databases, поэтому создаём руками.
+
+5.2. Восстановите данные
+bash
+
+sudo mysql cargo_db < backups/cargo_db_backup.sql
+
+Ожидаемо: без вывода (успех). Если есть ошибки — пришлите текст.
+
+    ⚠️ Восстанавливать нужно под root (sudo mysql), потому что в дампе есть DEFINER=... для процедуры и триггеров, и обычный пользователь админ может не иметь прав создавать объекты с чужим DEFINER. Root справится.
+
+Шаг 6. Проверка целостности после восстановления
+6.1. Схема на месте
+bash
+
+sudo mysql cargo_db -e "SHOW TABLES;"
+
+Ожидаемо: те же 10 таблиц (8 обычных + 2 VIEW).
+6.2. Данные на месте
+bash
+
+sudo mysql cargo_db -e "
+SELECT 'клиенты' AS таблица, COUNT(*) AS записей FROM клиенты
+UNION ALL SELECT 'водители', COUNT(*) FROM водители
+UNION ALL SELECT 'автомобили', COUNT(*) FROM автомобили
+UNION ALL SELECT 'маршруты', COUNT(*) FROM маршруты
+UNION ALL SELECT 'заявки', COUNT(*) FROM заявки
+UNION ALL SELECT 'перевозки', COUNT(*) FROM перевозки
+UNION ALL SELECT 'автомобиль_водителя', COUNT(*) FROM автомобиль_водителя
+UNION ALL SELECT 'журнал_аудита', COUNT(*) FROM журнал_аудита;"
+
+Ожидаемо: те же числа, что в Шаге 3. Если совпало — данные сохранены.
+
+Скриншот — в отчёт (сравнение «до» и «после»).
+6.3. Процедура на месте
+bash
+
+sudo mysql cargo_db -e "SHOW PROCEDURE STATUS WHERE Db = 'cargo_db';"
+
+Ожидаемо: одна строка создать_перевозку.
+6.4. Триггеры на месте
+bash
+
+sudo mysql cargo_db -e "SHOW TRIGGERS;"
+
+Ожидаемо: 3 строки:
+
+    триггер_аудит_перевозки_ins
+
+    триггер_аудит_перевозки_upd
+
+    триггер_запрет_смены_тарифа
+
+6.5. Представления работают
+bash
+
+sudo mysql cargo_db -e "SELECT * FROM представление_нагрузка_водителей;"
+sudo mysql cargo_db -e "SELECT * FROM представление_выполненные_рейсы;"
+
+Ожидаемо: те же данные, что до «аварии».
+6.6. Процедура работает после восстановления
+bash
+
+sudo mysql cargo_db -e "DELETE FROM перевозки WHERE id_заявки=5; UPDATE заявки SET статус='новое' WHERE id_заявки=5;"
+sudo mysql cargo_db -e "CALL создать_перевозку(5, 2, 1, 1, '2026-12-15 08:00:00');"
+sudo mysql cargo_db -e "SELECT * FROM перевозки WHERE id_заявки=5;"
+
+Ожидаемо: строка с цена = 24850.00 — процедура работает.
+6.7. Триггер аудита работает после восстановления
+bash
+
+sudo mysql cargo_db -e "SELECT * FROM журнал_аудита ORDER BY id_записи DESC LIMIT 5;"
+
+Ожидаемо: новая запись INSERT / перевозки / Назначение водителя на перевозку с пользователь = root@localhost.
+
+    ⚠️ Обратите внимание: после восстановления CURRENT_USER() = root@localhost, потому что вы восстанавливали под root. Это нормально. В рабочей среде будет админ@localhost или диспетчер_1@localhost.
+
+Шаг 7. Восстановите пользователей и роли
+
+⚠️ Важно: mysqldump не сохраняет пользователей, роли и GRANT — это глобальные объекты mysql.*, а не часть cargo_db. После DROP DATABASE + восстановления пользователи и роли остались (они не в cargo_db), но их права на cargo_db.* сброшены, потому что база была удалена и создана заново.
+
+Проверьте:
+bash
+
+mysql -u диспетчер_1 -p'DispPass_2026!' cargo_db -e "SELECT 'вход ок' AS результат;"
+
+Если Access denied — права пропали. Восстановите их:
+bash
+
+sudo mysql < 1.sql
+
+Но 1.sql снесёт базу и пересоздаст заново — данные вернутся к исходным 5/5/5/5/6/5/7, а не к тем, что были на момент бэкапа. Это не то, что нужно для отчёта.
+
+Правильный способ: восстановить только пользователей и права, не трогая данные. Выполните:
+bash
+
+sudo mysql <<'SQL'
 USE cargo_db;
 
--- ============================================================
--- 1. СХЕМА
--- ============================================================
-CREATE TABLE клиенты (
-  id_клиента    INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  имя           VARCHAR(200) NOT NULL,
-  инн           VARCHAR(12) UNIQUE,
-  телефон       VARCHAR(20) NOT NULL,
-  почта         VARCHAR(120),
-  адрес         VARCHAR(300),
-  дата_создания DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT проверить_телефон_клиента CHECK (CHAR_LENGTH(телефон) >= 5)
-) ENGINE=InnoDB;
-
-CREATE TABLE водители (
-  id_водителя          INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  имя                  VARCHAR(150) NOT NULL,
-  номер_лицензии       VARCHAR(20) NOT NULL UNIQUE,
-  телефон              VARCHAR(20) NOT NULL,
-  дата_трудоустройства DATE NOT NULL,
-  активен              BOOLEAN NOT NULL DEFAULT TRUE
-) ENGINE=InnoDB;
-
-CREATE TABLE автомобили (
-  id_автомобиля       INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  номерной_знак       VARCHAR(15) NOT NULL UNIQUE,
-  модель              VARCHAR(80) NOT NULL,
-  грузоподъемность_кг DECIMAL(8,2) NOT NULL,
-  тип_автомобиля      ENUM('грузовик','фургон','универсал','танкер') NOT NULL DEFAULT 'грузовик',
-  доступен            BOOLEAN NOT NULL DEFAULT TRUE,
-  CONSTRAINT проверка_грузоподъемности CHECK (грузоподъемность_кг > 0)
-) ENGINE=InnoDB;
-
-CREATE TABLE маршруты (
-  id_маршрута         INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  город_отправитель   VARCHAR(100) NOT NULL,
-  город_получатель    VARCHAR(100) NOT NULL,
-  расстояние_км       DECIMAL(8,2) NOT NULL,
-  тариф               DECIMAL(10,2) NOT NULL,
-  оценочное_кол_часов DECIMAL(6,2),
-  CONSTRAINT проверка_расстояния CHECK (расстояние_км > 0),
-  CONSTRAINT проверка_тарифа     CHECK (тариф >= 0)
-) ENGINE=InnoDB;
-
-CREATE TABLE заявки (
-  id_заявки         INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  id_клиента        INT UNSIGNED NOT NULL,
-  описание_груза    VARCHAR(400) NOT NULL,
-  вес_кг            DECIMAL(9,2) NOT NULL,
-  адрес_отправителя VARCHAR(300) NOT NULL,
-  адрес_доставки    VARCHAR(300) NOT NULL,
-  дата_доставки     DATE NOT NULL,
-  статус            ENUM('новое','назначено','в_пути','доставлено','отменено') NOT NULL DEFAULT 'новое',
-  дата_создания     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT запрос_от_клиента FOREIGN KEY (id_клиента)
-    REFERENCES клиенты (id_клиента) ON DELETE RESTRICT ON UPDATE CASCADE,
-  CONSTRAINT проверка_веса CHECK (вес_кг > 0),
-  INDEX статус_по_заявке (статус),
-  INDEX индекс_по_дате  (дата_доставки)
-) ENGINE=InnoDB;
-
-CREATE TABLE перевозки (
-  id_перевозки  INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  id_заявки     INT UNSIGNED NOT NULL UNIQUE,
-  id_водителя   INT UNSIGNED NOT NULL,
-  id_автомобиля INT UNSIGNED NOT NULL,
-  id_маршрута   INT UNSIGNED NOT NULL,
-  дата_старта   DATETIME NOT NULL,
-  дата_финиша   DATETIME,
-  цена          DECIMAL(12,2) NOT NULL,
-  статус        ENUM('назначена','в_пути','доставлена','отменена') NOT NULL DEFAULT 'назначена',
-  CONSTRAINT перевозка_по_заявке FOREIGN KEY (id_заявки)
-    REFERENCES заявки (id_заявки) ON DELETE RESTRICT ON UPDATE CASCADE,
-  CONSTRAINT водитель_перевозки FOREIGN KEY (id_водителя)
-    REFERENCES водители (id_водителя) ON DELETE RESTRICT ON UPDATE CASCADE,
-  CONSTRAINT автомобиль_перевозки FOREIGN KEY (id_автомобиля)
-    REFERENCES автомобили (id_автомобиля) ON DELETE RESTRICT ON UPDATE CASCADE,
-  CONSTRAINT маршрут_перевозки FOREIGN KEY (id_маршрута)
-    REFERENCES маршруты (id_маршрута) ON DELETE RESTRICT ON UPDATE CASCADE,
-  CONSTRAINT проверка_цены CHECK (цена >= 0),
-  INDEX индекс_по_статусу (статус),
-  INDEX индекс_по_водителю (id_водителя)
-) ENGINE=InnoDB;
-
-CREATE TABLE автомобиль_водителя (
-  id_водителя   INT UNSIGNED NOT NULL,
-  id_автомобиля INT UNSIGNED NOT NULL,
-  назначен      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (id_водителя, id_автомобиля),
-  CONSTRAINT закрепление_водителя FOREIGN KEY (id_водителя)
-    REFERENCES водители (id_водителя) ON DELETE CASCADE,
-  CONSTRAINT закрепление_автомобиля FOREIGN KEY (id_автомобиля)
-    REFERENCES автомобили (id_автомобиля) ON DELETE CASCADE
-) ENGINE=InnoDB;
-
--- ============================================================
--- 2. ДАННЫЕ
--- ============================================================
-INSERT INTO клиенты (имя, инн, телефон, почта, адрес) VALUES
-('ООО «Ромашка»',      '7701234567', '+7-495-111-22-33', 'romashka@mail.ru',    'Москва, ул. Ленина, 1'),
-('ИП Иванов И.И.',     '7702345678', '+7-495-222-33-44', 'ivanov@mail.ru',      'Москва, ул. Мира, 15'),
-('АО «Вектор»',        '7703456789', '+7-812-333-44-55', 'vektor@mail.ru',      'Санкт-Петербург, Невский пр., 10'),
-('ООО «СтройМаркет»',  '7704567890', '+7-903-444-55-66', 'stroymarket@mail.ru', 'Казань, ул. Баумана, 5'),
-('ООО «ЛогистикПлюс»', '7705678901', '+7-383-555-66-77', 'logplus@mail.ru',     'Новосибирск, ул. Кирова, 20');
-
-INSERT INTO водители (имя, номер_лицензии, телефон, дата_трудоустройства, активен) VALUES
-('Петров Пётр Петрович',     'AB123456', '+7-916-100-10-10', '2020-03-15', TRUE),
-('Сидоров Иван Сергеевич',   'CD234567', '+7-916-200-20-20', '2019-07-01', TRUE),
-('Кузнецов Олег Иванович',   'EF345678', '+7-916-300-30-30', '2021-01-20', TRUE),
-('Смирнов Алексей Петрович', 'GH456789', '+7-916-400-40-40', '2022-05-10', TRUE),
-('Волков Дмитрий Олегович',  'IJ567890', '+7-916-500-50-50', '2023-09-01', FALSE);
-
-INSERT INTO автомобили (номерной_знак, модель, грузоподъемность_кг, тип_автомобиля, доступен) VALUES
-('А123ВС77', 'ГАЗ Газель',   1500.00,  'фургон',   TRUE),
-('В456ЕК77', 'КамАЗ-65117',  14000.00, 'грузовик', TRUE),
-('С789МН50', 'Volvo FH',     20000.00, 'грузовик', TRUE),
-('Е012ОР99', 'Ford Transit', 1200.00,  'фургон',   TRUE),
-('К345УХ23', 'Scania R450',  22000.00, 'грузовик', FALSE);
-
-INSERT INTO маршруты (город_отправитель, город_получатель, расстояние_км, тариф, оценочное_кол_часов) VALUES
-('Москва',          'Санкт-Петербург', 710.00,  35.00, 10.0),
-('Москва',          'Казань',          820.00,  32.00, 12.0),
-('Москва',          'Новосибирск',     3350.00, 28.00, 48.0),
-('Санкт-Петербург', 'Москва',          710.00,  35.00, 10.0),
-('Казань',          'Москва',          820.00,  32.00, 12.0);
-
-INSERT INTO заявки (id_клиента, описание_груза, вес_кг, адрес_отправителя, адрес_доставки, дата_доставки, статус) VALUES
-(1, 'Бытовая техника',              800.00,  'Москва, склад 1',      'Санкт-Петербург, склад А', '2026-12-10', 'доставлено'),
-(2, 'Мебель офисная',               1200.00, 'Москва, ул. Мира, 15', 'Казань, ул. Баумана, 5',   '2026-12-12', 'доставлено'),
-(3, 'Стройматериалы',               8500.00, 'Москва, склад 3',      'Новосибирск, склад Б',     '2026-12-15', 'в_пути'),
-(4, 'Товары народного потребления', 600.00,  'Казань, склад 7',      'Москва, склад 2',          '2026-12-08', 'назначено'),
-(5, 'Электроника',                  350.00,  'Москва, склад 4',      'Санкт-Петербург, склад В', '2026-12-11', 'новое'),
-(1, 'Одежда',                       420.00,  'Москва, склад 1',      'Казань, склад 5',          '2026-12-20', 'отменено');
-
-INSERT INTO перевозки (id_заявки, id_водителя, id_автомобиля, id_маршрута, дата_старта, дата_финиша, цена, статус) VALUES
-(1, 1, 1, 1, '2026-12-05 08:00:00', '2026-12-06 14:00:00', 24850.00, 'доставлена'),
-(2, 2, 2, 2, '2026-12-07 07:00:00', '2026-12-08 19:00:00', 26240.00, 'доставлена'),
-(3, 3, 3, 3, '2026-12-10 06:00:00', NULL,                  93800.00, 'в_пути'),
-(4, 4, 4, 5, '2026-12-08 09:00:00', NULL,                  26240.00, 'в_пути'),
-(5, 2, 1, 1, '2026-12-11 08:00:00', NULL,                  24850.00, 'назначена');
-
-INSERT INTO автомобиль_водителя (id_водителя, id_автомобиля) VALUES
-(1, 1), (1, 2), (2, 2), (2, 3), (3, 3), (4, 4), (5, 5);
-
--- ============================================================
--- 3. ПРЕДСТАВЛЕНИЯ
--- ============================================================
-CREATE OR REPLACE VIEW представление_выполненные_рейсы AS
-SELECT п.id_перевозки, з.id_заявки, к.имя AS клиент, в.имя AS водитель,
-       а.номерной_знак AS автомобиль, м.город_отправитель AS откуда,
-       м.город_получатель AS куда, м.расстояние_км,
-       п.дата_старта, п.дата_финиша,
-       TIMESTAMPDIFF(HOUR, п.дата_старта, п.дата_финиша) AS часов_в_пути,
-       п.цена, п.статус
-FROM перевозки п
-JOIN заявки     з ON з.id_заявки     = п.id_заявки
-JOIN клиенты    к ON к.id_клиента    = з.id_клиента
-JOIN водители   в ON в.id_водителя   = п.id_водителя
-JOIN автомобили а ON а.id_автомобиля = п.id_автомобиля
-JOIN маршруты   м ON м.id_маршрута   = п.id_маршрута
-WHERE п.статус = 'доставлена';
-
-CREATE OR REPLACE VIEW представление_нагрузка_водителей AS
-SELECT в.id_водителя, в.имя AS водитель,
-       COUNT(п.id_перевозки) AS всего_перевозок,
-       COALESCE(SUM(CASE WHEN п.статус='в_пути'     THEN 1 ELSE 0 END), 0) AS в_пути,
-       COALESCE(SUM(CASE WHEN п.статус='доставлена' THEN 1 ELSE 0 END), 0) AS завершено,
-       COALESCE(SUM(п.цена), 0) AS суммарная_выручка
-FROM водители в
-LEFT JOIN перевозки п ON п.id_водителя = в.id_водителя
-GROUP BY в.id_водителя, в.имя;
-
--- ============================================================
--- 4. АУДИТ, ПРОЦЕДУРА, ТРИГГЕРЫ
--- ============================================================
-CREATE TABLE журнал_аудита (
-  id_записи         BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  дата_времени      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  пользователь      VARCHAR(100) NOT NULL,
-  действие          VARCHAR(50)  NOT NULL,
-  таблица           VARCHAR(100),
-  id_записи_объекта BIGINT UNSIGNED,
-  старые_данные     TEXT,
-  новые_данные      TEXT,
-  комментарий       VARCHAR(400)
-) ENGINE=InnoDB;
-
-DROP PROCEDURE IF EXISTS создать_перевозку;
-DELIMITER $$
-CREATE PROCEDURE создать_перевозку(
-    IN p_id_заявки     INT UNSIGNED,
-    IN p_id_водителя   INT UNSIGNED,
-    IN p_id_автомобиля INT UNSIGNED,
-    IN p_id_маршрута   INT UNSIGNED,
-    IN p_дата_старта   DATETIME
-)
-BEGIN
-    DECLARE v_тариф, v_дист, v_цена DECIMAL(12,2);
-    DECLARE v_вес, v_грузоп         DECIMAL(9,2);
-
-    SELECT тариф, расстояние_км INTO v_тариф, v_дист
-      FROM маршруты WHERE id_маршрута = p_id_маршрута;
-
-    SELECT з.вес_кг, а.грузоподъемность_кг INTO v_вес, v_грузоп
-      FROM заявки з, автомобили а
-     WHERE з.id_заявки = p_id_заявки
-       AND а.id_автомобиля = p_id_автомобиля;
-
-    IF v_вес > v_грузоп THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Вес груза превышает грузоподъёмность';
-    END IF;
-
-    SET v_цена = v_тариф * v_дист;
-
-    INSERT INTO перевозки
-        (id_заявки, id_водителя, id_автомобиля, id_маршрута,
-         дата_старта, цена, статус)
-    VALUES
-        (p_id_заявки, p_id_водителя, p_id_автомобиля, p_id_маршрута,
-         p_дата_старта, v_цена, 'назначена');
-
-    UPDATE заявки SET статус = 'назначено' WHERE id_заявки = p_id_заявки;
-END$$
-DELIMITER ;
-
-DROP TRIGGER IF EXISTS триггер_аудит_перевозки_ins;
-DELIMITER $$
-CREATE TRIGGER триггер_аудит_перевозки_ins
-AFTER INSERT ON перевозки
-FOR EACH ROW
-BEGIN
-    INSERT INTO журнал_аудита
-        (пользователь, действие, таблица, id_записи_объекта, новые_данные, комментарий)
-    VALUES (
-        CURRENT_USER(), 'INSERT', 'перевозки', NEW.id_перевозки,
-        CONCAT('заявка=', NEW.id_заявки, '; водитель=', NEW.id_водителя,
-               '; авто=', NEW.id_автомобиля, '; цена=', NEW.цена),
-        'Назначение водителя на перевозку'
-    );
-END$$
-DELIMITER ;
-
-DROP TRIGGER IF EXISTS триггер_аудит_перевозки_upd;
-DELIMITER $$
-CREATE TRIGGER триггер_аудит_перевозки_upd
-AFTER UPDATE ON перевозки
-FOR EACH ROW
-BEGIN
-    IF NEW.статус <> OLD.статус OR NEW.цена <> OLD.цена THEN
-        INSERT INTO журнал_аудита
-            (пользователь, действие, таблица, id_записи_объекта,
-             старые_данные, новые_данные, комментарий)
-        VALUES (
-            CURRENT_USER(), 'UPDATE', 'перевозки', NEW.id_перевозки,
-            CONCAT('статус=', OLD.статус, '; цена=', OLD.цена),
-            CONCAT('статус=', NEW.статус, '; цена=', NEW.цена),
-            'Изменение статуса/цены перевозки'
-        );
-    END IF;
-END$$
-DELIMITER ;
-
-DROP TRIGGER IF EXISTS триггер_запрет_смены_тарифа;
-DELIMITER $$
-CREATE TRIGGER триггер_запрет_смены_тарифа
-BEFORE UPDATE ON маршруты
-FOR EACH ROW
-BEGIN
-    IF NEW.тариф <> OLD.тариф AND CURRENT_USER() LIKE 'диспетчер%' THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Диспетчер не имеет права изменять тариф';
-    END IF;
-END$$
-DELIMITER ;
-
--- ============================================================
--- 5. РОЛИ И ПОЛЬЗОВАТЕЛИ
--- ============================================================
-DROP USER IF EXISTS 'админ'@'localhost';
-DROP USER IF EXISTS 'диспетчер_1'@'localhost';
-DROP USER IF EXISTS 'диспетчер_2'@'localhost';
-DROP USER IF EXISTS 'пользователь_1'@'localhost';
-DROP USER IF EXISTS 'пользователь_2'@'localhost';
-DROP USER IF EXISTS 'пользователь_3'@'localhost';
-
+-- Роли
 DROP ROLE IF EXISTS админ;
 DROP ROLE IF EXISTS диспетчер;
 DROP ROLE IF EXISTS пользователь;
-
 CREATE ROLE админ;
 CREATE ROLE диспетчер;
 CREATE ROLE пользователь;
 
--- Админ: всё
 GRANT ALL PRIVILEGES ON cargo_db.* TO админ;
 
--- Диспетчер: заявки, перевозки, чтение справочников
 GRANT SELECT ON cargo_db.клиенты             TO диспетчер;
 GRANT SELECT ON cargo_db.водители            TO диспетчер;
 GRANT SELECT ON cargo_db.автомобили          TO диспетчер;
@@ -319,7 +226,6 @@ GRANT EXECUTE ON PROCEDURE cargo_db.создать_перевозку TO дис�
 GRANT SELECT ON cargo_db.представление_выполненные_рейсы  TO диспетчер;
 GRANT SELECT ON cargo_db.представление_нагрузка_водителей TO диспетчер;
 
--- Пользователь: только чтение
 GRANT SELECT ON cargo_db.клиенты             TO пользователь;
 GRANT SELECT ON cargo_db.водители            TO пользователь;
 GRANT SELECT ON cargo_db.автомобили          TO пользователь;
@@ -332,75 +238,100 @@ GRANT SELECT ON cargo_db.представление_нагрузка_водит�
 GRANT SELECT ON cargo_db.журнал_аудита       TO пользователь;
 
 -- Пользователи
-CREATE USER 'админ'@'localhost'          IDENTIFIED BY 'AdminPass_2026!';
+DROP USER IF EXISTS 'админ'@'localhost';
+DROP USER IF EXISTS 'диспетчер_1'@'localhost';
+DROP USER IF EXISTS 'диспетчер_2'@'localhost';
+DROP USER IF EXISTS 'пользователь_1'@'localhost';
+DROP USER IF EXISTS 'пользователь_2'@'localhost';
+DROP USER IF EXISTS 'пользователь_3'@'localhost';
+
+CREATE USER 'админ'@'localhost'          IDENTIFIED BY 'AdminPass_2026';
 CREATE USER 'диспетчер_1'@'localhost'    IDENTIFIED BY 'DispPass_2026!';
 CREATE USER 'диспетчер_2'@'localhost'    IDENTIFIED BY 'DispPass_2026!';
 CREATE USER 'пользователь_1'@'localhost' IDENTIFIED BY 'AnalPass_2026!';
 CREATE USER 'пользователь_2'@'localhost' IDENTIFIED BY 'AnalPass_2026!';
 CREATE USER 'пользователь_3'@'localhost' IDENTIFIED BY 'AnalPass_2026!';
 
-GRANT админ       TO 'админ'@'localhost';
-GRANT диспетчер   TO 'диспетчер_1'@'localhost';
-GRANT диспетчер   TO 'диспетчер_2'@'localhost';
+GRANT админ        TO 'админ'@'localhost';
+GRANT диспетчер    TO 'диспетчер_1'@'localhost';
+GRANT диспетчер    TO 'диспетчер_2'@'localhost';
 GRANT пользователь TO 'пользователь_1'@'localhost';
 GRANT пользователь TO 'пользователь_2'@'localhost';
 GRANT пользователь TO 'пользователь_3'@'localhost';
 
-SET DEFAULT ROLE ALL TO 'админ'@'localhost';
-SET DEFAULT ROLE ALL TO 'диспетчер_1'@'localhost';
-SET DEFAULT ROLE ALL TO 'диспетчер_2'@'localhost';
-SET DEFAULT ROLE ALL TO 'пользователь_1'@'localhost';
-SET DEFAULT ROLE ALL TO 'пользователь_2'@'localhost';
-SET DEFAULT ROLE ALL TO 'пользователь_3'@'localhost';
+SET DEFAULT ROLE админ        FOR 'админ'@'localhost';
+SET DEFAULT ROLE диспетчер    FOR 'диспетчер_1'@'localhost';
+SET DEFAULT ROLE диспетчер    FOR 'диспетчер_2'@'localhost';
+SET DEFAULT ROLE пользователь FOR 'пользователь_1'@'localhost';
+SET DEFAULT ROLE пользователь FOR 'пользователь_2'@'localhost';
+SET DEFAULT ROLE пользователь FOR 'пользователь_3'@'localhost';
 
 FLUSH PRIVILEGES;
+SQL
 
-Что изменилось
-Было	Стало
-CREATE DATABASE IF NOT EXISTS	DROP DATABASE IF EXISTS; CREATE DATABASE — чистый перезапуск
-CASCADE ROLE диспетчер	CREATE ROLE диспетчер; — без CASCADE
-ползователь_1 (опечатка)	пользователь_1 — везде одинаково
-SET DEFAULT ROLE для аналитик_* (которых нет)	для пользователь_* (которые есть)
-SUM(п.статус = 'в_пути') → NULL	COALESCE(SUM(CASE WHEN ... THEN 1 ELSE 0 END), 0) — всегда число
-Запуск
+    Этот блок восстанавливает только роли/права/пользователей, не трогая данные. После него все проверки Дня 5 снова работают, а данные остаются те, что пришли из бэкапа.
+
+Проверка:
 bash
 
-cd ~/'Рабочий стол/код/test-1'
-sudo mysql < 1.sql
-
-Теперь не будет ни already exists, ни Duplicate entry, ни Access denied — база каждый раз создаётся заново.
-Проверка после запуска
-bash
-
-# Таблицы
-sudo mysql cargo_db -e "SHOW TABLES;"
-
-# Пользователи (6)
-sudo mysql -e "SELECT User FROM mysql.user WHERE User IN ('админ','диспетчер_1','диспетчер_2','пользователь_1','пользователь_2','пользователь_3');"
-
-# Роли (3)
-sudo mysql -e "SELECT User FROM mysql.user WHERE User IN ('админ','диспетчер','пользователь') AND User NOT IN ('админ','диспетчер_1','диспетчер_2');"
-
-# Вход под диспетчером
 mysql -u диспетчер_1 -p'DispPass_2026!' cargo_db -e "SELECT 'вход ок' AS результат;"
-
-# Диспетчер не может менять тариф
 mysql -u диспетчер_1 -p'DispPass_2026!' cargo_db -e "UPDATE маршруты SET тариф=99 WHERE id_маршрута=1;"
-# Ожидаемо: ERROR 1142 ... UPDATE command denied
+# Ожидаемо: ERROR 1142
 
-# Пользователь не может вставлять
-mysql -u пользователь_1 -p'AnalPass_2026!' cargo_db -e "INSERT INTO клиенты (имя, телефон) VALUES ('X','+7-000');"
-# Ожидаемо: ERROR 1142 ... INSERT command denied
+Шаг 8. Что сдать в отчёт за День 6
+Листинг команд
+bash
 
-# Админ может всё
-mysql -u админ -p'AdminPass_2026!' cargo_db -e "UPDATE маршруты SET тариф=40 WHERE id_маршрута=1; SELECT тариф FROM маршруты WHERE id_маршрута=1;"
-# Ожидаемо: 40.00 (не забудьте вернуть 35.00)
+# 1. Бэкап
+mysqldump -u админ -p'AdminPass_2026' --routines --triggers --events \
+  --default-character-set=utf8mb4 --single-transaction \
+  cargo_db > backups/cargo_db_backup.sql
 
-⚠️ Один нюанс
+# 2. Проверка бэкапа
+ls -lh backups/cargo_db_backup.sql
+grep -c "CREATE.*PROCEDURE" backups/cargo_db_backup.sql
+grep -c "CREATE.*TRIGGER"   backups/cargo_db_backup.sql
 
-DROP DATABASE IF EXISTS cargo_db удаляет все данные при каждом запуске. Для учебного стенда это нормально, но не запускайте 1.sql после того, как добавили что-то важное (например, если преподаватель попросил показать конкретные данные, а вы перезапустили скрипт — данные вернутся к исходным 5/5/5/5/6/5/7).
+# 3. «Авария»
+sudo mysql -e "DROP DATABASE cargo_db;"
 
-Если нужно дозаполнить без потери — используйте отдельные INSERT из консоли, а не перезапуск файла.
-Что дальше
+# 4. Восстановление
+sudo mysql -e "CREATE DATABASE cargo_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+sudo mysql cargo_db < backups/cargo_db_backup.sql
 
-После успешного запуска 1.sql пришлите вывод проверки (6 пользователей + 3 роли + вход ок + ошибка на тариф) — и переходим к Дню 6: бэкап mysqldump и восстановление.
+# 5. Проверка целостности
+sudo mysql cargo_db -e "SHOW TABLES;"
+sudo mysql cargo_db -e "SHOW PROCEDURE STATUS WHERE Db='cargo_db';"
+sudo mysql cargo_db -e "SHOW TRIGGERS;"
+sudo mysql cargo_db -e "SELECT COUNT(*) FROM клиенты;"
+
+Скриншоты
+№	Скриншот	Что доказывает
+1	ls -lh backups/cargo_db_backup.sql + head -20	бэкап создан
+2	grep -c "CREATE.*PROCEDURE" и grep -c "CREATE.*TRIGGER"	в дампе есть процедура и триггеры
+3	sudo mysql -e "DROP DATABASE cargo_db;" + SHOW DATABASES LIKE 'cargo_db'; → Empty set	«авария»
+4	sudo mysql -e "SHOW TABLES;" до и после	схема восстановлена
+5	COUNT(*) до и после	данные сохранены
+6	SHOW PROCEDURE STATUS + SHOW TRIGGERS после восстановления	процедура и триггеры на месте
+7	CALL создать_перевозку(...) после восстановления	процедура работает
+Текст для отчёта
+
+    3.3. Резервное копирование и восстановление
+
+    Резервное копирование выполнено утилитой mysqldump с ключами --routines --triggers --events, что обеспечивает сохранение не только таблиц и данных, но и хранимых процедур, триггеров и событий. Дополнительно указаны --default-character-set=utf8mb4 (для корректной кириллицы) и --single-transaction (для консистентного снимка без блокировок).
+
+    Размер дампа: ~XX КБ. В дампе присутствуют: 7 таблиц, 2 представления, 1 хранимая процедура, 3 триггера.
+
+    Для проверки восстановления смоделирована «авария»: база cargo_db удалена командой DROP DATABASE. После этого БД восстановлена из дампа командой mysql cargo_db < backups/cargo_db_backup.sql.
+
+    Проверка целостности после восстановления показала:
+
+        все 7 таблиц и 2 представления восстановлены;
+
+        количество записей в каждой таблице совпадает с исходным;
+
+        хранимая процедура создать_перевозку восстановлена и работает (проверено вызовом CALL);
+
+        все 3 триггера восстановлены и работают (проверено записью в журнал_аудита).
+
+    Пользователи и роли не входят в дамп cargo_db (они глобальные, в mysql.*), поэтому после восстановления БД права на cargo_db.* были назначены повторно скриптом (листинг приведён).
